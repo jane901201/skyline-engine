@@ -248,23 +248,56 @@ void CommandContext::setViewport(const RHI::Viewport& view, const RHI::Scissor& 
 
 void CommandContext::setRenderTarget(const RHI::Texture& value, const RHI::Texture* depthValue)
 {
-    requireRecording(); const auto& color = object<Texture>(value);
-    if (current(color) != RHI::ResourceState::RenderTarget) throw std::logic_error("CommandContext: Color attachment requires RenderTarget state.");
-    const auto rtv = color.attachment();
+    const RHI::Texture* color = &value;
+    setRenderTargets(std::span{&color, 1}, depthValue);
+}
+
+void CommandContext::setRenderTargets(std::span<const RHI::Texture* const> colors, const RHI::Texture* depthValue)
+{
+    requireRecording();
+    if (colors.empty() || colors.size() > RHI::MaxColorAttachments)
+        throw std::invalid_argument("CommandContext: Invalid color attachment count.");
+
+    RHI::AttachmentLayout targets{};
+    targets.colorCount = static_cast<std::uint32_t>(colors.size());
+    std::array<D3D12_CPU_DESCRIPTOR_HANDLE, RHI::MaxColorAttachments> rtvs{};
+    std::array<const Texture*, RHI::MaxColorAttachments> textures{};
+    for (std::size_t index = 0; index < colors.size(); ++index)
+    {
+        if (!colors[index])
+            throw std::invalid_argument("CommandContext: Color attachment is required.");
+        const auto& color = object<Texture>(*colors[index]);
+        const auto& desc = color.description();
+        if (!hasUsage(desc.usage, RHI::TextureUsage::RenderTarget) || current(color) != RHI::ResourceState::RenderTarget)
+            throw std::logic_error("CommandContext: Color attachment requires RenderTarget usage and state.");
+        textures[index] = &color;
+        const auto& first = textures[0]->description();
+        if (desc.width != first.width || desc.height != first.height)
+            throw std::invalid_argument("CommandContext: Color attachment dimensions must match.");
+        for (std::size_t previous = 0; previous < index; ++previous)
+            if (textures[previous] == &color)
+                throw std::invalid_argument("CommandContext: A color attachment cannot be bound twice.");
+        rtvs[index] = color.attachment();
+        targets.colorFormats[index] = desc.format;
+    }
     D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
     const Texture* depth = nullptr;
     if (depthValue)
     {
         depth = &object<Texture>(*depthValue);
-        if (current(*depth) != RHI::ResourceState::DepthWrite || depth->description().width != color.description().width ||
-            depth->description().height != color.description().height)
+        const auto& desc = depth->description();
+        const auto& first = textures[0]->description();
+        if (!hasUsage(desc.usage, RHI::TextureUsage::DepthStencil) ||
+            current(*depth) != RHI::ResourceState::DepthWrite || desc.width != first.width || desc.height != first.height)
             throw std::invalid_argument("CommandContext: Depth attachment must match dimensions and DepthWrite state.");
-        dsv = depth->attachment(); m_objects.push_back(depth->shared_from_this());
+        dsv = depth->attachment();
+        targets.depthFormat = desc.format;
+        m_objects.push_back(depth->shared_from_this());
     }
-    m_commands->OMSetRenderTargets(1, &rtv, FALSE, depth ? &dsv : nullptr);
-    m_targets = {}; m_targets.colorCount = 1; m_targets.colorFormats[0] = color.description().format;
-    if (depth) m_targets.depthFormat = depth->description().format;
-    m_objects.push_back(color.shared_from_this());
+    for (std::size_t index = 0; index < colors.size(); ++index)
+        m_objects.push_back(textures[index]->shared_from_this());
+    m_commands->OMSetRenderTargets(targets.colorCount, rtvs.data(), FALSE, depth ? &dsv : nullptr);
+    m_targets = targets;
 }
 void CommandContext::clearColor(const RHI::Texture& value, const std::array<float, 4>& color)
 {

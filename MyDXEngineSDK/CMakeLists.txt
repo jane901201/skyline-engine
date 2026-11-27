@@ -44,6 +44,8 @@ add_library(MyDXEngineSDK SHARED
         core/render_pass/cloud_pass.h
         core/render_pass/cloud_pass.cpp
         core/render_pass/light_pass.cpp
+        core/render_graph/render_graph.h
+        core/render_graph/render_graph.cpp
         math/vector.cpp
         ui/imgui_system.h
         ui/imgui_system.cpp

@@ -25,6 +25,7 @@ public:
     void setPrimitiveTopology(RHI::PrimitiveType primitive) override;
     void setViewport(const RHI::Viewport& viewport, const RHI::Scissor& scissor) override;
     void setRenderTarget(const RHI::Texture& color, const RHI::Texture* depth) override;
+    void setRenderTargets(std::span<const RHI::Texture* const> colors, const RHI::Texture* depth) override;
     void setBackBufferTarget() override;
     void clearColor(const RHI::Texture& color, const std::array<float, 4>& value) override;
     void clearDepth(const RHI::Texture& depth, float value) override;
