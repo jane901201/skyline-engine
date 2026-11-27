@@ -5,10 +5,19 @@
 
 #include "cloud_pass.h"
 #include "common_pass.h"
+#include "decal_pass.h"
+#include "deferred_lighting_pass.h"
 #include "graphics_engine.h"
+#include "imgui_overlay_pass.h"
 #include "light_pass.h"
+#include "mountain_pass.h"
 #include "render_context.h"
+#include "render_graph/render_graph.h"
 #include "render_pass.h"
+#include "render_view.h"
+#include "scene/camera.h"
+#include "scene_renderer.h"
+#include "tone_map_pass.h"
 
 #ifdef SKYLINE_ENABLE_TRACY
 #include <tracy/Tracy.hpp>
@@ -102,6 +111,43 @@ void validateCloudSettings(const CloudSettings& settings)
         !std::isfinite(settings.sunColor.y) || !std::isfinite(settings.sunColor.z) || settings.sunColor.x < 0.0f ||
         settings.sunColor.y < 0.0f || settings.sunColor.z < 0.0f)
         throw std::invalid_argument("Renderer: Cloud sun lighting values must be finite and non-negative.");
+
+    // 顏色類欄位必須是有限且非負數值
+    const auto isValidColor = [](const Vector3& color)
+    {
+        return std::isfinite(color.x) && std::isfinite(color.y) && std::isfinite(color.z) && color.x >= 0.0f &&
+               color.y >= 0.0f && color.z >= 0.0f;
+    };
+
+    if (!isValidColor(settings.ambientBottomColor) || !isValidColor(settings.ambientTopColor) ||
+        !isValidColor(settings.skyHorizonColor) || !isValidColor(settings.skyZenithColor) ||
+        !isValidColor(settings.sunGlowColor) || !isValidColor(settings.mountainColor))
+        throw std::invalid_argument("Renderer: Cloud ambient, sky and glow colors must be finite and non-negative.");
+
+    // 覆蓋遮罩寬度、曝光與天空曲線指數作為除數或指數使用，必須大於零
+    if (!std::isfinite(settings.coverageSoftness) || settings.coverageSoftness <= 0.0f ||
+        !std::isfinite(settings.exposure) || settings.exposure <= 0.0f ||
+        !std::isfinite(settings.skyGradientExponent) || settings.skyGradientExponent <= 0.0f ||
+        !std::isfinite(settings.sunGlowSharpness) || settings.sunGlowSharpness <= 0.0f)
+        throw std::invalid_argument(
+            "Renderer: Cloud coverage softness, exposure, sky exponent and glow sharpness must be greater than zero.");
+
+    // 強度與衰減類欄位不可為負數
+    if (!std::isfinite(settings.lightFacingStrength) || settings.lightFacingStrength < 0.0f ||
+        !std::isfinite(settings.sunGlowIntensity) || settings.sunGlowIntensity < 0.0f ||
+        !std::isfinite(settings.sunGlowHeightFalloff) || settings.sunGlowHeightFalloff < 0.0f ||
+        !std::isfinite(settings.mountainHeight) || settings.mountainHeight < 0.0f ||
+        !std::isfinite(settings.mountainSeed))
+        throw std::invalid_argument(
+            "Renderer: Cloud light-facing strength and sun glow values must be finite and non-negative.");
+
+    // 相機位置與目標重疊時無法建立 View Matrix
+    const Vector3 cameraOffset{settings.cameraTarget.x - settings.cameraPosition.x,
+                               settings.cameraTarget.y - settings.cameraPosition.y,
+                               settings.cameraTarget.z - settings.cameraPosition.z};
+    if (!std::isfinite(cameraOffset.x) || !std::isfinite(cameraOffset.y) || !std::isfinite(cameraOffset.z) ||
+        cameraOffset.LengthSq() <= 0.0f)
+        throw std::invalid_argument("Renderer: Cloud camera position and target must be finite and distinct.");
 }
 } // namespace
 
@@ -118,39 +164,55 @@ Renderer::~Renderer() = default;
 // 初始化 Renderer 所需的 Root Signature 與各個 Render Pass
 void Renderer::init()
 {
+    init(Skyline::RenderingPath::Forward);
+}
+
+void Renderer::init(Skyline::RenderingPath path)
+{
     // 防止同一個 Renderer 被重複初始化
     if (m_initialized)
         throw std::logic_error("Renderer: Renderer is already initialized.");
 
     // 在建立 GPU 資源前先確認目前雲層設定合法
     validateCloudSettings(m_cloudSettings);
+    const bool deferred = path == Skyline::RenderingPath::Deferred;
+    if (deferred)
+    {
+        if (m_sceneRenderer == nullptr)
+            throw std::logic_error("Renderer: Set a SceneRenderer before initializing the deferred path.");
+        m_sceneRenderer->validateDeferredSetup();
+    }
+
+    m_passes.clear();
+    m_lightPass.reset();
+    m_deferredLightingPass.reset();
 
     auto& device = m_graphicsEngine.getRhiDevice();
     m_bindingLayout = device.createBindingLayout(Skyline::RHI::BindingLayoutDesc::scene());
+    m_texturePool = std::make_unique<Skyline::RenderGraphTexturePool>(device);
 
-    // 明確提供裝置與場景配置，舊初始化情境仍保留供相容範例使用。
-    PassInitContext initContext{device, m_graphicsEngine.getBackBufferLayout(), m_graphicsEngine.getFrameBufferWidth(), m_graphicsEngine.GetFrameBufferHeight()};
+    // 環境階段繪製到 HDR 場景顏色與深度，最後由 ToneMapPass 寫入 Back Buffer
+    const auto width = m_graphicsEngine.getFrameBufferWidth();
+    const auto height = m_graphicsEngine.GetFrameBufferHeight();
+    PassInitContext initContext{device, sceneAttachmentLayout(), width, height};
+    PassInitContext backBufferContext{device, m_graphicsEngine.getBackBufferLayout(), width, height};
 
-    // 建立處理共用繪製工作的 Common Pass
-    auto commonPass = std::make_unique<CommonPass>();
+    m_decalPass = std::make_unique<Skyline::DecalPass>();
+    m_decalPass->init(initContext);
 
-    // 初始化 Common Pass 所需的 GPU 資源
-    commonPass->init(initContext);
+    m_commonPass = std::make_unique<CommonPass>(m_cloudSettings);
+    m_commonPass->init(initContext);
 
-    // 將 Common Pass 所有權移交給 Renderer 統一管理
-    m_passes.push_back(std::move(commonPass));
-
-    // 建立負責雲層光照資料的 Light Pass
-    auto lightPass = std::make_unique<LightPass>(m_cloudSettings);
-
-    // 保存非擁有型指標，供執行期間更新 Light Pass 設定
-    m_lightPass = lightPass.get();
-
-    // 初始化 Light Pass
-    lightPass->init(initContext);
-
-    // 將 Light Pass 加入執行佇列
-    m_passes.push_back(std::move(lightPass));
+    if (deferred)
+    {
+        m_deferredLightingPass = std::make_unique<Skyline::DeferredLightingPass>();
+        m_deferredLightingPass->init(initContext);
+    }
+    else
+    {
+        m_lightPass = std::make_unique<LightPass>(m_cloudSettings);
+        m_lightPass->init(initContext);
+    }
 
     // 建立負責實際繪製體積雲的 Cloud Pass
     auto cloudPass = std::make_unique<CloudPass>(m_cloudSettings);
@@ -164,26 +226,170 @@ void Renderer::init()
     // 將 Cloud Pass 加入執行佇列
     m_passes.push_back(std::move(cloudPass));
 
+    // 山脈必須在雲層之後繪製，剪影才會蓋在遠方的雲上
+    auto mountainPass = std::make_unique<MountainPass>(m_cloudSettings);
+
+    // 保存非擁有型指標，供執行期間更新 Mountain Pass 設定
+    m_mountainPass = mountainPass.get();
+
+    // 初始化 Mountain Pass
+    mountainPass->init(initContext);
+
+    // 將 Mountain Pass 加入執行佇列
+    m_passes.push_back(std::move(mountainPass));
+
+    if (m_particleSettings)
+    {
+        auto particlePass = std::make_unique<Skyline::ParticlePass>(*m_particleSettings);
+        particlePass->init(initContext);
+        m_passes.push_back(std::move(particlePass));
+    }
+
+    // 色調映射將 HDR 場景顏色寫入 Back Buffer，供後續疊加介面使用。
+    auto toneMapPass = std::make_unique<ToneMapPass>(m_toneMapSettings);
+    m_toneMapPass = toneMapPass.get();
+    toneMapPass->init(backBufferContext);
+    m_passes.push_back(std::move(toneMapPass));
+
     // 標記 Renderer 已成功完成初始化
     m_initialized = true;
 }
 
-// 依照 Render Pass 順序執行目前影格的所有繪製工作
+Skyline::RHI::AttachmentLayout Renderer::sceneAttachmentLayout()
+{
+    return Skyline::sceneAttachmentLayout();
+}
+
+void Renderer::setSceneRenderer(Skyline::SceneRenderer* sceneRenderer)
+{
+    if (m_initialized && m_deferredLightingPass)
+    {
+        if (sceneRenderer == nullptr)
+            throw std::invalid_argument("Renderer: The deferred path requires a SceneRenderer.");
+        sceneRenderer->validateDeferredSetup();
+    }
+    m_sceneRenderer = sceneRenderer;
+}
+
+void Renderer::setImGuiOverlay(const Skyline::ImGuiOverlayPass* overlay) noexcept
+{
+    m_imguiOverlay = overlay;
+}
+
+void Renderer::setCamera(const Skyline::Camera* camera, const Matrix& worldToEnvironment)
+{
+    m_camera = camera;
+    m_worldToEnvironment = worldToEnvironment;
+}
+
+void Renderer::setToneMapSettings(const ToneMapSettings& settings)
+{
+    // 先建立暫存物件以沿用 ToneMapPass 的驗證，初始化前也能拒絕不合法的設定
+    ToneMapPass validator(settings);
+    m_toneMapSettings = settings;
+    if (m_initialized)
+        m_toneMapPass->setSettings(settings);
+}
+
+const ToneMapSettings& Renderer::getToneMapSettings() const
+{
+    return m_toneMapSettings;
+}
+
+void Renderer::enableParticles(const Skyline::ParticleSettings& settings)
+{
+    if (m_initialized)
+        throw std::logic_error("Renderer: Enable particles before init().");
+    m_particleSettings = settings;
+}
+
+Skyline::RenderView Renderer::buildView(std::uint32_t width, std::uint32_t height) const
+{
+    Skyline::RenderView view;
+    view.width = width;
+    view.height = height;
+    const Skyline::Camera* camera = m_deferredLightingPass ? &m_sceneRenderer->GetCamera() : m_camera;
+    if (camera != nullptr)
+    {
+        view.view = camera->ViewMatrix();
+        view.projection = camera->ProjectionMatrix();
+        view.position = camera->transform.position;
+        view.worldToEnvironment = m_worldToEnvironment;
+        return view;
+    }
+
+    // 沒有場景攝影機時沿用 CloudSettings 的相機（世界本身就是 Z 軸朝上）
+    const float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
+    view.view.MakeLookAt(m_cloudSettings.cameraPosition, m_cloudSettings.cameraTarget, CloudscapeCamera::up);
+    view.projection.MakeProjectionMatrix(Math::PI / 3.0f, aspectRatio, 0.1f, 1000.0f);
+    view.position = m_cloudSettings.cameraPosition;
+    return view;
+}
+
+// 依照 Render Pass 順序把本影格的工作登記到 Render Graph 後一次執行
 void Renderer::render()
 {
 #ifdef SKYLINE_ENABLE_TRACY
     ZoneScoped;
 #endif
-    // 取得目前 GraphicsEngine 使用的 RenderContext
-    auto& frame = m_graphicsEngine.getRhiFrame();
-    PassFrameContext frameContext{frame.commands(), frame.frameIndex(), frame.width(), frame.height()};
+    if (!m_initialized)
+        throw std::logic_error("Renderer: Call init() before render().");
 
-    // 依照加入順序執行所有 Render Pass
-    for (const auto& pass : m_passes)
+    auto& frame = m_graphicsEngine.getRhiFrame();
+    const auto width = frame.width();
+    const auto height = frame.height();
+    // 視窗縮到最小時沒有可繪製的範圍
+    if (width == 0 || height == 0)
+        return;
+
+    using namespace Skyline;
+    RenderGraph graph(*m_texturePool);
+    RenderFrameResources resources;
+    resources.view = buildView(width, height);
+    resources.sceneColor = graph.createTexture(
+        {"Scene color", width, height, sceneColorFormat, RHI::TextureUsage::RenderTarget | RHI::TextureUsage::Sampled});
+    resources.sceneDepth = graph.createTexture(
+        {"Scene depth", width, height, sceneDepthFormat, RHI::TextureUsage::DepthStencil | RHI::TextureUsage::Sampled});
+    resources.backBuffer = graph.importBackBuffer(width, height);
+
+    struct ClearData
     {
-        // 讓目前 Pass 使用本影格的 RenderContext 執行繪製
-        pass->execute(frameContext);
+    };
+    graph.addPass<ClearData>(
+        "Clear scene",
+        [&resources, this](RenderGraphBuilder& builder, ClearData&) {
+            // 與 RHI 建立貼圖時的最佳化清除值（全 0）一致；Alpha 不參與色調映射
+            builder.setColorTarget(resources.sceneColor, std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f});
+            if (!m_deferredLightingPass)
+                builder.setDepthTarget(resources.sceneDepth, RenderGraphDepthAccess::Write, 1.0f);
+        },
+        [](const ClearData&, RenderGraphContext&) {});
+
+    if (m_deferredLightingPass)
+    {
+        const auto buffers = m_sceneRenderer->addGBufferPass(graph, resources);
+        m_commonPass->addPasses(graph, resources);
+        m_deferredLightingPass->addPass(graph, resources, buffers, m_sceneRenderer->GetLighting(), m_cloudSettings);
+        m_sceneRenderer->addDecals(graph, resources, *m_decalPass);
     }
+    else
+    {
+        if (m_sceneRenderer != nullptr)
+        {
+            m_sceneRenderer->addPasses(graph, resources);
+            m_sceneRenderer->addDecals(graph, resources, *m_decalPass);
+        }
+        m_commonPass->addPasses(graph, resources);
+        m_lightPass->addPasses(graph, resources);
+    }
+
+    for (const auto& pass : m_passes)
+        pass->addPasses(graph, resources);
+
+    if (m_imguiOverlay != nullptr)
+        m_imguiOverlay->addPass(graph, resources.backBuffer);
+
+    graph.execute(frame.commands(), frame.frameIndex());
 }
 
 // 更新完整的雲層設定
@@ -203,11 +409,18 @@ void Renderer::setCloudSettings(const CloudSettings& settings)
     // Renderer 已初始化時同步更新現有 Render Pass
     if (m_initialized)
     {
+        // 更新 Common Pass 使用的天空與相機設定
+        m_commonPass->setSettings(m_cloudSettings);
+
         // 更新 Light Pass 使用的設定
-        m_lightPass->setSettings(m_cloudSettings);
+        if (m_lightPass)
+            m_lightPass->setSettings(m_cloudSettings);
 
         // 更新 Cloud Pass 使用的設定
         m_cloudPass->setSettings(m_cloudSettings);
+
+        // 更新 Mountain Pass 使用的設定
+        m_mountainPass->setSettings(m_cloudSettings);
     }
 }
 

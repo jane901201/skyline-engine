@@ -81,6 +81,15 @@ function(copy_runtime_dependencies target)
    # POST_BUILD 屬於連結步驟，放進同一個 Pool 以避免多個 Target 同時寫入 bin/
    set_property(TARGET ${target} PROPERTY JOB_POOL_LINK skyline_shared_output)
 
+   set(shared_shaders
+           "${CMAKE_SOURCE_DIR}/iTHelpContest30/assets/shaders/light.hlsl"
+           "${CMAKE_SOURCE_DIR}/iTHelpContest30/assets/shaders/sun.hlsl"
+           "${CMAKE_SOURCE_DIR}/iTHelpContest30/assets/shaders/sun_disk.hlsli"
+           "${CMAKE_SOURCE_DIR}/iTHelpContest30/assets/shaders/particle_common.hlsli"
+           "${CMAKE_SOURCE_DIR}/iTHelpContest30/assets/shaders/particle_compute.hlsl"
+           "${CMAKE_SOURCE_DIR}/iTHelpContest30/assets/shaders/particle_render.hlsl")
+   set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${shared_shaders})
+
    add_custom_command(
            TARGET ${target}
            POST_BUILD
@@ -97,7 +106,10 @@ function(copy_runtime_dependencies target)
            COMMAND ${CMAKE_COMMAND} -E copy_directory
            "${CMAKE_SOURCE_DIR}/MyDXEngineSDK/shaders"
            "$<TARGET_FILE_DIR:${target}>/assets/shaders"
+           COMMAND ${CMAKE_COMMAND} -E copy_if_different
+           ${shared_shaders} "$<TARGET_FILE_DIR:${target}>/assets/shaders"
            COMMENT "Copying MyDXEngineSDK shaders for ${target}"
+           VERBATIM
    )
 endfunction()
 

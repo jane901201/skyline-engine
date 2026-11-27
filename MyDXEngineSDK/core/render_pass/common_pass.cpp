@@ -1,6 +1,7 @@
 #include "common_pass.h"
 #include "cloudscape_camera.h"
 
+#include <span>
 #include <stdexcept>
 
 #include <directx/d3dx12_core.h>
@@ -58,11 +59,31 @@ D3D12_GRAPHICS_PIPELINE_STATE_DESC createPipelineStateDescription(
 }
 }
 
+CommonPass::CommonPass(const CloudSettings& settings)
+{
+    setSettings(settings);
+}
+
+void CommonPass::setSettings(const CloudSettings& settings)
+{
+    m_cameraPosition = settings.cameraPosition;
+    m_cameraTarget = settings.cameraTarget;
+    m_cameraConstants.skyHorizonColor = settings.skyHorizonColor;
+    m_cameraConstants.skyGradientExponent = settings.skyGradientExponent;
+    m_cameraConstants.skyZenithColor = settings.skyZenithColor;
+    m_cameraConstants.sunGlowIntensity = settings.sunGlowIntensity;
+    m_cameraConstants.sunGlowColor = settings.sunGlowColor;
+    m_cameraConstants.sunGlowSharpness = settings.sunGlowSharpness;
+    m_cameraConstants.sunDirection = settings.sunDirection;
+    m_cameraConstants.sunDirection.Normalize();
+    m_cameraConstants.sunGlowHeightFalloff = settings.sunGlowHeightFalloff;
+}
+
 void CommonPass::updateCameraConstants(UINT width, UINT height)
 {
     const float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
-    const Vector3& cameraPosition = CloudscapeCamera::position;
-    const Vector3& cameraTarget = CloudscapeCamera::target;
+    const Vector3& cameraPosition = m_cameraPosition;
+    const Vector3& cameraTarget = m_cameraTarget;
     const Vector3& worldUp = CloudscapeCamera::up;
 
     Matrix view;
@@ -117,6 +138,10 @@ void CommonPass::init(const PassInitContext& context)
     auto layout = context.device.createBindingLayout(bindingDesc);
     desc.bindingLayout = layout.get();
     desc.attachments = context.attachments;
+    // 天空位於遠平面（z = 1），只畫在沒有被不透明物體寫入深度的像素
+    desc.depth.test = true;
+    desc.depth.write = false;
+    desc.depth.compare = Skyline::RHI::CompareOp::LessEqual;
     m_rhiPipeline = context.device.createGraphicsPipeline(desc);
     const auto width = context.width;
     const auto height = context.height;
@@ -125,6 +150,35 @@ void CommonPass::init(const PassInitContext& context)
     updateCameraConstants(width, height);
     m_rhiResources.init(context.device, *layout, sizeof(CameraConstants));
     m_useRhiResources = true;
+}
+
+void CommonPass::updateViewConstants(const Skyline::EnvironmentView& view)
+{
+    m_cameraConstants.inverseView = view.inverseView;
+    m_cameraConstants.inverseProjection = view.inverseProjection;
+    m_cameraConstants.cameraPosition = view.cameraPosition;
+    m_cameraConstants.padding = 0.0f;
+}
+
+void CommonPass::addPasses(Skyline::RenderGraph& graph, const Skyline::RenderFrameResources& frame)
+{
+    struct PassData
+    {
+    };
+
+    graph.addPass<PassData>(
+        "Sky",
+        [&frame](Skyline::RenderGraphBuilder& builder, PassData&) {
+            builder.setColorTarget(frame.sceneColor);
+            builder.setDepthTarget(frame.sceneDepth, Skyline::RenderGraphDepthAccess::ReadOnly);
+        },
+        [this, view = Skyline::makeEnvironmentView(frame.view)](const PassData&, Skyline::RenderGraphContext& context) {
+            updateViewConstants(view);
+            m_rhiResources.constants[context.frameIndex]->write(0, std::as_bytes(std::span{&m_cameraConstants, 1}));
+            context.commands.setPipeline(*m_rhiPipeline);
+            context.commands.setBindingSet(*m_rhiResources.bindings[context.frameIndex]);
+            context.commands.draw(3);
+        });
 }
 
 void CommonPass::executeLegacy(const RenderFrameContext& context)

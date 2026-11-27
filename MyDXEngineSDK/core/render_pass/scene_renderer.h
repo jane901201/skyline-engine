@@ -19,6 +19,8 @@
 
 namespace Skyline
 {
+class DecalPass;
+struct GBufferResources;
 /// 一個表面材質：基礎色、金屬度、粗糙度（對應 assets/shaders/light.hlsl 的 PBR 參數）
 struct SurfaceMaterial
 {
@@ -58,13 +60,41 @@ class SKYLINE_API SceneRenderer final : public RenderPass
     SceneRenderer(const SceneRenderer&) = delete;
     SceneRenderer& operator=(const SceneRenderer&) = delete;
 
+    /// 直接畫到 Back Buffer 時傳入 Back Buffer 的附件配置；交給 Renderer 時傳入 Renderer::sceneAttachmentLayout()
     void init(const PassInitContext& context) override;
+    /// 啟用時一併建立靜態與蒙皮網格的 G-buffer Pipeline。
+    void init(const PassInitContext& context, bool enableDeferred);
+    /// 直接畫到目前綁定的 Back Buffer，Shader 內做色調映射（編輯器使用此路徑）
     void execute(const PassFrameContext& context) override;
+    /// 作為 Render Graph 的 Opaque 階段，輸出線性 HDR 到場景顏色並寫入場景深度
+    void addPasses(RenderGraph& graph, const RenderFrameResources& frame) override;
+    /// 使用不透明階段的相機與 Viewport，投影該視野內的場景貼花。
+    void addDecals(RenderGraph& graph, const RenderFrameResources& frame, DecalPass& pass) const;
+    [[nodiscard]] GBufferResources addGBufferPass(RenderGraph& graph, const RenderFrameResources& frame);
+    void validateDeferredSetup() const;
 
     /// 以頂點與索引（Triangle List）建立 Mesh，回傳 mesh id。必須在 init 之後呼叫
     std::uint32_t AddMesh(std::span<const MeshVertex> vertices, std::span<const std::uint32_t> indices);
     /// 新增材質，回傳 material id
     std::uint32_t AddMaterial(const SurfaceMaterial& material);
+
+    /// <summary>
+    /// 以蒙皮頂點建立 Mesh，回傳 skinned mesh id（與 AddMesh 的 id 分開編號）。必須在 init 之後呼叫。
+    /// </summary>
+    /// <remarks>頂點的骨頭索引必須小於搭配使用的 skin 的 jointCount，由呼叫端保證。</remarks>
+    std::uint32_t AddSkinnedMesh(std::span<const SkinnedMeshVertex> vertices, std::span<const std::uint32_t> indices);
+
+    /// <summary>
+    /// 建立一份可容納 jointCount 個蒙皮矩陣的調色盤，回傳 skin id；初始為單位矩陣。必須在 init 之後呼叫。
+    /// </summary>
+    /// <remarks>
+    /// 每份調色盤有自己的常數緩衝，所以同一個 Frame 內一份 skin 只能給一個 Renderable 使用（否則 execute 丟出例外）。
+    /// 調色盤以 StructuredBuffer 存放，沒有常數緩衝 64 KiB（1024 個矩陣）的上限。
+    /// </remarks>
+    std::uint32_t AddSkin(std::uint32_t jointCount);
+
+    /// 寫入蒙皮矩陣（row-vector，直接上傳不轉置）；數量必須等於 AddSkin 的 jointCount
+    void UpdateSkin(std::uint32_t skin, std::span<const Matrix> matrices);
 
     /// 取得材質以便修改（例如編輯器的屬性面板）；id 不存在時丟出 std::out_of_range
     [[nodiscard]] SurfaceMaterial& MaterialAt(std::uint32_t id)
@@ -103,10 +133,12 @@ class SKYLINE_API SceneRenderer final : public RenderPass
     {
         m_camera = camera;
     }
+    [[nodiscard]] const Camera& GetCamera() const;
     void SetLighting(const SceneLighting& lighting) noexcept
     {
         m_lighting = lighting;
     }
+    [[nodiscard]] const SceneLighting& GetLighting() const noexcept { return m_lighting; }
     /// 被強調顯示的實體（例如滑鼠指到的物件），nullEntity 代表沒有
     void SetHighlight(EntityId entity) noexcept
     {
@@ -138,6 +170,11 @@ class SKYLINE_API SceneRenderer final : public RenderPass
   private:
     struct DrawSlot;
     struct Constants;
+    struct SkinnedGpuMesh;
+    struct SkinSlot;
+
+    void recordDraws(RHI::CommandContext& commands, bool outputLinearHdr,
+                     const RHI::Pipeline& pipeline, const RHI::Pipeline& skinnedPipeline);
 
     Scene const* m_scene = nullptr;
     Camera const* m_camera = nullptr;
@@ -157,5 +194,13 @@ class SKYLINE_API SceneRenderer final : public RenderPass
     std::vector<std::unique_ptr<Mesh>> m_meshes;
     std::vector<SurfaceMaterial> m_materials;
     std::vector<DrawSlot> m_slots;
+
+    // 蒙皮網格使用另一條 Pipeline（多了骨頭索引、權重與 t0 的調色盤）
+    std::unique_ptr<Skyline::RHI::BindingLayout> m_skinnedBindingLayout;
+    std::unique_ptr<Skyline::RHI::Pipeline> m_skinnedPipeline;
+    std::unique_ptr<RHI::Pipeline> m_gBufferPipeline;
+    std::unique_ptr<RHI::Pipeline> m_skinnedGBufferPipeline;
+    std::vector<SkinnedGpuMesh> m_skinnedMeshes;
+    std::vector<SkinSlot> m_skins;
 };
 } // namespace Skyline

@@ -22,6 +22,18 @@ struct MeshVertex
     DirectX::XMFLOAT2 uv;
 };
 
+// 蒙皮網格的頂點（64 位元組）。骨頭索引以 float 存放：RHI 目前只有浮點頂點格式，
+// 而 2^24 以內的整數都能以 float 精確表示，Shader 端再轉回 uint
+struct SkinnedMeshVertex
+{
+    DirectX::XMFLOAT3 position;
+    DirectX::XMFLOAT3 normal;
+    DirectX::XMFLOAT2 uv;
+    DirectX::XMFLOAT4 bones;   // 調色盤索引
+    DirectX::XMFLOAT4 weights; // 總和為 1
+};
+static_assert(sizeof(SkinnedMeshVertex) == 64, "SkinnedMeshVertex must match the skinned vertex input layout.");
+
 struct SMesh
 {
     VertexBuffer m_vertexBuffer;

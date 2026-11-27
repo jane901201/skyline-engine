@@ -1,3 +1,5 @@
+#include "sun_disk.hlsli"
+
 // 頂點著色器傳遞給像素著色器的資料。
 struct VSOutput
 {
@@ -28,7 +30,8 @@ VSOutput VSMain(uint vertexId : SV_VertexID)
     const float2 position = positions[vertexId];
 
     VSOutput output;
-    output.position = float4(position, 0.0f, 1.0f);
+    // 放在遠平面（z = 1），搭配 LessEqual 深度測試只覆蓋沒有不透明物體的像素
+    output.position = float4(position, 1.0f, 1.0f);
     output.uv = position * float2(0.5f, -0.5f) + 0.5f;
     return output;
 }
@@ -48,14 +51,6 @@ float3 GetWorldViewDirection(float2 uv)
 float4 PSMain(VSOutput input) : SV_Target
 {
     const float3 viewDirection = GetWorldViewDirection(input.uv);
-    const float alignment = dot(viewDirection, normalize(sunDirection));
-    const float discEdge = cos(sunRadius);
-    const float softEdge = cos(sunRadius * 1.12f);
-    const float glowEdge = cos(sunRadius * 4.0f);
-
-    const float sunDisc = smoothstep(softEdge, discEdge, alignment);
-    const float glow = smoothstep(glowEdge, discEdge, alignment);
-    const float3 color = sunColor * sunIntensity * (sunDisc + glow * 0.2f);
-    const float alpha = saturate(sunDisc + glow * 0.16f);
-    return float4(color, alpha);
+    const float3 direction = normalize(sunDirection);
+    return EvaluateSunDisk(dot(viewDirection, direction), direction.z, sunRadius, sunColor, sunIntensity);
 }

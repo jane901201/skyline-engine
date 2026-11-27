@@ -80,19 +80,23 @@ void CloudPass::setSettings(const CloudSettings& settings)
     m_cloudConstants.noiseIterations = settings.noiseIterations;
     m_cloudConstants.lightMarchSteps = settings.lightMarchSteps;
     m_cloudConstants.lightStepSize = settings.lightStepSize;
-    m_cloudConstants.padding = 0.0f;
+    m_cloudConstants.coverageSoftness = settings.coverageSoftness;
     m_cloudConstants.sunDirection = settings.sunDirection;
     m_cloudConstants.sunDirection.Normalize();
     m_cloudConstants.sunIntensity = settings.sunIntensity;
     m_cloudConstants.sunColor = settings.sunColor;
-    m_cloudConstants.sunPadding = 0.0f;
+    m_cloudConstants.lightFacingStrength = settings.lightFacingStrength;
+    m_cloudConstants.ambientBottomColor = settings.ambientBottomColor;
+    m_cloudConstants.exposure = settings.exposure;
+    m_cloudConstants.ambientTopColor = settings.ambientTopColor;
+    m_cloudConstants.ambientPadding = 0.0f;
 }
 
 void CloudPass::updateCameraConstants(UINT width, UINT height)
 {
     const float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
-    const Vector3& cameraPosition = CloudscapeCamera::position;
-    const Vector3& cameraTarget = CloudscapeCamera::target;
+    const Vector3& cameraPosition = m_settings.cameraPosition;
+    const Vector3& cameraTarget = m_settings.cameraTarget;
     const Vector3& worldUp = CloudscapeCamera::up;
 
     Matrix view;
@@ -152,10 +156,17 @@ void CloudPass::init(const RhiRenderPassInitContext& context)
 void CloudPass::init(const PassInitContext& context)
 {
     using namespace Skyline::RHI;
+    m_device = &context.device;
     BindingLayoutDesc bindingDesc;
     bindingDesc.constantBuffers = {{0}, {1}};
     bindingDesc.resources = {{BindingType::SampledResource, 0, 1}, {BindingType::StorageResource, 0, 1}};
     auto layout = context.device.createBindingLayout(bindingDesc);
+    // 繪製雲層時改以 t0 讀取雲格資料，並以 t1 讀取場景深度
+    BindingLayoutDesc graphicsBindingDesc;
+    graphicsBindingDesc.debugName = "CloudPass graphics binding layout";
+    graphicsBindingDesc.constantBuffers = {{0}, {1}};
+    graphicsBindingDesc.resources = {{BindingType::SampledResource, 0, 2}};
+    m_rhiGraphicsLayout = context.device.createBindingLayout(graphicsBindingDesc);
     m_rhiComputeShader = context.device.createShader({"assets/shaders/cloud.hlsl", "CSMain", Skyline::RHI::ShaderStage::Compute});
     m_rhiVertexShader = context.device.createShader({"assets/shaders/cloud.hlsl", "VSMain", Skyline::RHI::ShaderStage::Vertex});
     m_rhiPixelShader = context.device.createShader({"assets/shaders/cloud.hlsl", "PSMain", Skyline::RHI::ShaderStage::Pixel});
@@ -168,8 +179,10 @@ void CloudPass::init(const PassInitContext& context)
     graphics.debugName = "CloudPass graphics";
     graphics.vertexShader = m_rhiVertexShader.get();
     graphics.pixelShader = m_rhiPixelShader.get();
-    graphics.bindingLayout = layout.get();
+    graphics.bindingLayout = m_rhiGraphicsLayout.get();
     graphics.attachments = context.attachments;
+    // 深度以 SRV 讀取，不能同時綁成深度附件，因此雲層 Pass 只使用顏色附件
+    graphics.attachments.depthFormat = Format::Unknown;
     graphics.blend[0] = Skyline::RHI::BlendDesc::alpha();
     m_rhiGraphicsPipeline = context.device.createGraphicsPipeline(graphics);
 
@@ -249,22 +262,82 @@ void CloudPass::execute(const RenderFrameContext& context)
 }
 void CloudPass::execute(const PassFrameContext& context)
 {
+    // 繪製雲層需要 Render Graph 提供的場景深度，舊的直接繪製路徑已無法組出完整綁定
+    throw std::logic_error("CloudPass: execute(PassFrameContext) is unsupported; register the pass with addPasses().");
+}
 
-    if (context.width == 0 || context.height == 0) return;
+void CloudPass::updateViewConstants(const Skyline::EnvironmentView& view)
+{
+    m_cameraConstants.inverseView = view.inverseView;
+    m_cameraConstants.inverseProjection = view.inverseProjection;
+    m_cameraConstants.cameraPosition = view.cameraPosition;
+    m_cameraConstants.padding = 0.0f;
+}
 
+void CloudPass::addPasses(Skyline::RenderGraph& graph, const Skyline::RenderFrameResources& frame)
+{
     using Skyline::RHI::ResourceState;
-    const auto frame = context.frameIndex;
-    updateCameraConstants(context.width, context.height);
-    m_cloudConstants.time = std::chrono::duration<float>(std::chrono::steady_clock::now() - m_startTime).count();
-    m_rhiCameraBuffers[frame]->write(0, std::as_bytes(std::span{&m_cameraConstants, 1}));
-    m_rhiCloudConstants[frame]->write(0, std::as_bytes(std::span{&m_cloudConstants, 1}));
-    context.commands.setPipeline(*m_rhiComputePipeline);
-    context.commands.setBindingSet(*m_rhiBindings[frame]);
-    context.commands.dispatch((m_cloudConstants.cloudCount + computeThreadCount - 1) / computeThreadCount, 1, 1);
-    context.commands.storageBarrier(*m_rhiCloudBuffers[frame]);
-    context.commands.transition(*m_rhiCloudBuffers[frame], ResourceState::ShaderRead);
-    context.commands.setPipeline(*m_rhiGraphicsPipeline);
-    context.commands.setBindingSet(*m_rhiBindings[frame]);
-    context.commands.draw(3);
-    context.commands.transition(*m_rhiCloudBuffers[frame], ResourceState::Storage);
+
+    struct SimulationData
+    {
+    };
+
+    // 雲格 Buffer 由 CloudPass 自行持有，因此在 Pass 內手動處理它的狀態轉換
+    graph.addPass<SimulationData>(
+        "Cloud cells", [](Skyline::RenderGraphBuilder&, SimulationData&) {},
+        [this, view = Skyline::makeEnvironmentView(frame.view)](const SimulationData&, Skyline::RenderGraphContext& context) {
+            const auto frameIndex = context.frameIndex;
+            updateViewConstants(view);
+            m_cloudConstants.time = std::chrono::duration<float>(std::chrono::steady_clock::now() - m_startTime).count();
+            m_rhiCameraBuffers[frameIndex]->write(0, std::as_bytes(std::span{&m_cameraConstants, 1}));
+            m_rhiCloudConstants[frameIndex]->write(0, std::as_bytes(std::span{&m_cloudConstants, 1}));
+
+            context.commands.transition(*m_rhiCloudBuffers[frameIndex], ResourceState::Storage);
+            context.commands.setPipeline(*m_rhiComputePipeline);
+            context.commands.setBindingSet(*m_rhiBindings[frameIndex]);
+            context.commands.dispatch((m_cloudConstants.cloudCount + computeThreadCount - 1) / computeThreadCount, 1, 1);
+            context.commands.storageBarrier(*m_rhiCloudBuffers[frameIndex]);
+            context.commands.transition(*m_rhiCloudBuffers[frameIndex], ResourceState::ShaderRead);
+        });
+
+    struct DrawData
+    {
+        Skyline::RenderGraphTexture depth;
+    };
+
+    graph.addPass<DrawData>(
+        "Clouds",
+        [&frame](Skyline::RenderGraphBuilder& builder, DrawData& data) {
+            data.depth = frame.sceneDepth;
+            builder.read(frame.sceneDepth);
+            builder.setColorTarget(frame.sceneColor);
+        },
+        [this](const DrawData& data, Skyline::RenderGraphContext& context) {
+            using namespace Skyline::RHI;
+            const auto frameIndex = context.frameIndex;
+            const auto& depth = context.texture(data.depth);
+
+            GraphicsBinding& binding = m_rhiGraphicsBindings[frameIndex];
+            if (binding.depth != depth.get())
+            {
+                const std::uint64_t cloudSize = std::uint64_t(sizeof(CloudData)) * m_cloudConstants.cloudCount;
+                BindingSetDesc desc;
+                desc.layout = m_rhiGraphicsLayout.get();
+                desc.debugName = "CloudPass graphics bindings";
+                desc.buffers = {
+                    {0, 0, m_device->createBufferView(m_rhiCameraBuffers[frameIndex],
+                                                      {BindingType::ConstantBuffer, 0, sizeof(CameraConstants)})},
+                    {1, 0, m_device->createBufferView(m_rhiCloudConstants[frameIndex],
+                                                      {BindingType::ConstantBuffer, 0, sizeof(CloudConstants)})},
+                    {0, 0, m_device->createBufferView(m_rhiCloudBuffers[frameIndex],
+                                                      {BindingType::SampledResource, 0, cloudSize, sizeof(CloudData)})}};
+                desc.textures = {{1, 0, m_device->createTextureView(depth, {BindingType::SampledResource})}};
+                binding.bindings = m_device->createBindingSet(desc);
+                binding.depth = depth.get();
+            }
+
+            context.commands.setPipeline(*m_rhiGraphicsPipeline);
+            context.commands.setBindingSet(*binding.bindings);
+            context.commands.draw(3);
+        });
 }

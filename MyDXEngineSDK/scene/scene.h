@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -16,6 +18,7 @@
 #include "math/intersection.h"
 #include "math/matrix.h"
 #include "math/ray.h"
+#include "rhi/resource.h"
 #include "transform.h"
 
 namespace Skyline
@@ -54,6 +57,16 @@ struct Renderable
     std::uint32_t material = invalidResource;
     AABB localBounds;
     bool visible = true;
+    /// SceneRenderer::AddSkin 回傳的蒙皮調色盤；有值時 mesh 是 SceneRenderer::AddSkinnedMesh 回傳的 id
+    std::uint32_t skin = invalidResource;
+};
+
+struct DecalSettings
+{
+    std::shared_ptr<RHI::Texture> texture;
+    /// 投影盒以節點原點為中心，沿本地 +Z 方向投影。
+    Vector3 size{1.0f, 1.0f, 1.0f};
+    bool visible = true;
 };
 
 /// <summary>
@@ -70,7 +83,7 @@ struct SceneHit
 };
 
 /// <summary>
-/// 場景：擁有一組有父子關係的實體，每個實體有本地 Transform，可選擇性附加 Renderable。
+/// 場景：擁有一組有父子關係的實體，每個實體有本地 Transform，可選擇性附加 Renderable 或貼花。
 /// </summary>
 /// <remarks>
 /// 世界矩陣 = 本地矩陣 * 父節點世界矩陣（row-vector 慣例），會延遲計算並快取，
@@ -137,6 +150,7 @@ class Scene
             Node& node = m_nodes[current.index];
             pending.insert(pending.end(), node.children.begin(), node.children.end());
 
+            m_decals.erase(current.index);
             node.Release();
             m_freeSlots.push_back(current.index);
             --m_aliveCount;
@@ -339,6 +353,55 @@ class Scene
         return result;
     }
 
+    void SetDecal(EntityId id, DecalSettings settings)
+    {
+        Require(id);
+        const Vector3& size = settings.size;
+        if (!settings.texture || !RHI::hasUsage(settings.texture->description().usage, RHI::TextureUsage::Sampled))
+            throw std::invalid_argument("Scene::SetDecal: A sampled texture is required.");
+        if (!std::isfinite(size.x) || !std::isfinite(size.y) || !std::isfinite(size.z) ||
+            size.x <= 0.0f || size.y <= 0.0f || size.z <= 0.0f)
+            throw std::invalid_argument("Scene::SetDecal: Projection dimensions must be finite and positive.");
+        m_decals.insert_or_assign(id.index, std::move(settings));
+    }
+
+    void SetDecalVisible(EntityId id, bool visible)
+    {
+        Require(id);
+        const auto decal = m_decals.find(id.index);
+        if (decal == m_decals.end())
+            throw std::invalid_argument("Scene::SetDecalVisible: The entity has no decal.");
+        decal->second.visible = visible;
+    }
+
+    [[nodiscard]] const DecalSettings& GetDecal(EntityId id) const
+    {
+        Require(id);
+        const auto decal = m_decals.find(id.index);
+        if (decal == m_decals.end())
+            throw std::invalid_argument("Scene::GetDecal: The entity has no decal.");
+        return decal->second;
+    }
+
+    [[nodiscard]] bool HasDecals() const noexcept { return !m_decals.empty(); }
+
+    /// 依實體索引走訪相機看得到的貼花投影盒。
+    template <typename Callback>
+    void ForEachVisibleDecal(const Frustum& frustum, Callback&& callback) const
+    {
+        for (const auto& [index, decal] : m_decals)
+        {
+            if (!decal.visible)
+                continue;
+
+            const Matrix world = WorldMatrix({index, m_nodes[index].generation});
+            const Vector3 halfSize = decal.size * 0.5f;
+            const AABB bounds(Vector3(-halfSize.x, -halfSize.y, -halfSize.z), halfSize);
+            if (frustum.Intersects(bounds.Transform(world)))
+                callback(decal, world);
+        }
+    }
+
   private:
     struct Node
     {
@@ -399,6 +462,7 @@ class Scene
     }
 
     std::vector<Node> m_nodes;
+    std::map<std::uint32_t, DecalSettings> m_decals;
     std::vector<std::uint32_t> m_freeSlots;
     std::size_t m_aliveCount = 0;
 };

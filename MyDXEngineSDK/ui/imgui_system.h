@@ -9,6 +9,11 @@
 class GraphicsEngine;
 struct ImGui_ImplDX12_InitInfo;
 
+namespace Skyline
+{
+class ImGuiOverlayPass;
+}
+
 namespace Skyline::UI
 {
 class SKYLINE_API ImGuiSystem
@@ -41,6 +46,8 @@ public:
     [[nodiscard]] void* context() const noexcept;
 
   private:
+    friend class Skyline::ImGuiOverlayPass;
+
     static constexpr UINT DescriptorCount = 32;
 
     static void allocateDescriptor(

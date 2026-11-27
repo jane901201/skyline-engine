@@ -16,6 +16,9 @@ RWStructuredBuffer<CloudData> cloudDataOutput : register(u0);
 // 宣告唯讀的雲格資料 Buffer 並綁定到 t0
 StructuredBuffer<CloudData> cloudData : register(t0);
 
+// Render Graph 提供的場景深度（D32 以 R32_FLOAT 讀取），讓雲層在不透明物體處停止累積
+Texture2D<float> sceneDepth : register(t1);
+
 // 宣告雲層相關常數 Buffer 並綁定到 b1
 cbuffer CloudConstants : register(b1)
 {
@@ -82,8 +85,8 @@ cbuffer CloudConstants : register(b1)
     // 控制光線 Ray March 每一步的世界空間距離
     float lightStepSize;
 
-    // 用於 Constant Buffer 記憶體對齊
-    float _cloudPadding;
+    // 控制雲層覆蓋遮罩的過渡寬度
+    float coverageSoftness;
 
     // 太陽光照射方向
     float3 sunDirection;
@@ -94,8 +97,20 @@ cbuffer CloudConstants : register(b1)
     // 太陽光顏色
     float3 sunColor;
 
+    // 控制朝光面輪廓強化的強度
+    float lightFacingStrength;
+
+    // 雲底的環境光顏色
+    float3 ambientBottomColor;
+
+    // 雲層色調壓縮使用的曝光倍率
+    float exposure;
+
+    // 雲頂的環境光顏色
+    float3 ambientTopColor;
+
     // 用於 Constant Buffer 記憶體對齊
-    float _sunPadding;
+    float _ambientPadding;
 };
 
 // 產生以三維座標為輸入的偽隨機 Hash 值
@@ -355,7 +370,8 @@ float SampleCloudDensity(float3 worldPosition)
     const float surfaceHeight = 0.32f + billow * 0.46f + (baseShape - 0.5f) * 0.4f;
 
     // 根據天氣圖與局部覆蓋程度建立雲層遮罩
-    const float coverageMask = smoothstep(0.65f - localCoverage, 0.75f - localCoverage, weather);
+    const float coverageMask = smoothstep(
+        0.65f - localCoverage, 0.65f + coverageSoftness - localCoverage, weather);
 
     // 根據表面高度與目前高度差計算初始體積密度
     float density = saturate((surfaceHeight - heightFraction) * densityMultiplier) * coverageMask;
@@ -447,8 +463,20 @@ float4 PSMain(FullscreenVSOutput input) : SV_TARGET
     // 限制接近地平線時的取樣距離，避免固定步數被拉得過疏而產生水平條紋
     const float maximumCloudDistance = 360.0f;
 
-    // 取得雲層離開距離並限制最大可見距離
-    const float rayExitDistance = min(max(distanceToBottom, distanceToTop), maximumCloudDistance);
+    // 以場景深度重建此像素到最近不透明表面的距離；深度為 1 代表沒有物體
+    float sceneDistance = maximumCloudDistance;
+    const float depth = sceneDepth.Load(int3(input.position.xy, 0));
+    if (depth < 1.0f)
+    {
+        float2 ndc = input.uv * 2.0f - 1.0f;
+        ndc.y = -ndc.y;
+        float4 viewPosition = mul(float4(ndc, depth, 1.0f), inverseProjection);
+        viewPosition /= viewPosition.w;
+        sceneDistance = length(viewPosition.xyz);
+    }
+
+    // 取得雲層離開距離並限制最大可見距離，雲層不會越過不透明物體
+    const float rayExitDistance = min(min(max(distanceToBottom, distanceToTop), maximumCloudDistance), sceneDistance);
 
     // 沒有有效雲層區間時直接輸出透明
     if (rayEntryDistance >= rayExitDistance)
@@ -506,13 +534,11 @@ float4 PSMain(FullscreenVSOutput input) : SV_TARGET
                 (samplePosition.z - cloudBottomHeight) / (cloudTopHeight - cloudBottomHeight));
 
             // 雲底保留淡藍灰陰影，越接近雲頂則獲得越明亮的環境光
-            const float3 ambientColor = lerp(
-                float3(0.32f, 0.29f, 0.43f),
-                float3(0.62f, 0.56f, 0.68f),
-                heightFraction);
+            const float3 ambientColor = lerp(ambientBottomColor, ambientTopColor, heightFraction);
 
             // 結合光線穿透率 Forward Scattering 與表面朝光程度計算直射光
-            const float directLight = lightTransmittance * (0.45f + forwardScattering * 0.4f + lightFacing * 1.4f);
+            const float directLight = lightTransmittance * (0.45f + forwardScattering * 0.4f +
+                lightFacing * lightFacingStrength);
 
             // 將環境光與太陽直射光組合成最終光照
             const float3 lighting = ambientColor + sunColor * sunIntensity * directLight;
@@ -544,7 +570,8 @@ float4 PSMain(FullscreenVSOutput input) : SV_TARGET
     const float3 resolvedColor = opacity > 0.0001f ? accumulatedColor / opacity : cloudColor;
 
     // 柔和壓縮高光，保留暖色而不直接截斷成白色
-    const float3 displayColor = 1.0f - exp(-resolvedColor * 1.5f);
+    // TODO: 色調映射已集中到 ToneMapPass；目前為維持既有畫面而保留，重新調整雲層參數後改用 ToneMapOperator::Exponential
+    const float3 displayColor = 1.0f - exp(-resolvedColor * exposure);
 
     // 接近最大雲層距離時逐漸降低可見度避免突然截斷
     const float horizonFade = 1.0f - smoothstep(260.0f, 360.0f, rayEntryDistance);

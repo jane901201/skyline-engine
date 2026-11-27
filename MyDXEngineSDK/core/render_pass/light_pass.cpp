@@ -1,6 +1,7 @@
 #include "light_pass.h"
 #include "cloudscape_camera.h"
 
+#include <span>
 #include <stdexcept>
 
 #include <directx/d3dx12_core.h>
@@ -78,16 +79,18 @@ void LightPass::setSettings(const CloudSettings& settings)
 {
     m_constants.sunDirection = settings.sunDirection;
     m_constants.sunDirection.Normalize();
-    m_constants.sunRadius = 0.055f;
+    m_constants.sunRadius = Skyline::sunDiskRadius;
     m_constants.sunColor = settings.sunColor;
     m_constants.sunIntensity = settings.sunIntensity;
+    m_cameraPosition = settings.cameraPosition;
+    m_cameraTarget = settings.cameraTarget;
 }
 
 void LightPass::updateCameraConstants(UINT width, UINT height)
 {
     const float aspectRatio = static_cast<float>(width) / static_cast<float>(height);
-    const Vector3& cameraPosition = CloudscapeCamera::position;
-    const Vector3& cameraTarget = CloudscapeCamera::target;
+    const Vector3& cameraPosition = m_cameraPosition;
+    const Vector3& cameraTarget = m_cameraTarget;
     const Vector3& worldUp = CloudscapeCamera::up;
 
     Matrix view;
@@ -143,6 +146,10 @@ void LightPass::init(const PassInitContext& context)
     desc.attachments = context.attachments;
     desc.blend[0] = Skyline::RHI::BlendDesc::alpha();
     desc.blend[0].destinationAlpha = Skyline::RHI::BlendFactor::Zero;
+    // 太陽與天空同樣位於遠平面，被不透明物體遮住的像素不繪製
+    desc.depth.test = true;
+    desc.depth.write = false;
+    desc.depth.compare = Skyline::RHI::CompareOp::LessEqual;
     m_rhiPipeline = context.device.createGraphicsPipeline(desc);
     const auto width = context.width;
     const auto height = context.height;
@@ -151,6 +158,33 @@ void LightPass::init(const PassInitContext& context)
     updateCameraConstants(width, height);
     m_rhiResources.init(context.device, *layout, sizeof(SunConstants));
     m_useRhiResources = true;
+}
+
+void LightPass::updateViewConstants(const Skyline::EnvironmentView& view)
+{
+    m_constants.inverseView = view.inverseView;
+    m_constants.inverseProjection = view.inverseProjection;
+}
+
+void LightPass::addPasses(Skyline::RenderGraph& graph, const Skyline::RenderFrameResources& frame)
+{
+    struct PassData
+    {
+    };
+
+    graph.addPass<PassData>(
+        "Sun",
+        [&frame](Skyline::RenderGraphBuilder& builder, PassData&) {
+            builder.setColorTarget(frame.sceneColor);
+            builder.setDepthTarget(frame.sceneDepth, Skyline::RenderGraphDepthAccess::ReadOnly);
+        },
+        [this, view = Skyline::makeEnvironmentView(frame.view)](const PassData&, Skyline::RenderGraphContext& context) {
+            updateViewConstants(view);
+            m_rhiResources.constants[context.frameIndex]->write(0, std::as_bytes(std::span{&m_constants, 1}));
+            context.commands.setPipeline(*m_rhiPipeline);
+            context.commands.setBindingSet(*m_rhiResources.bindings[context.frameIndex]);
+            context.commands.draw(3);
+        });
 }
 
 void LightPass::executeLegacy(const RenderFrameContext& context)

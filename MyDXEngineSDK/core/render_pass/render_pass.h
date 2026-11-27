@@ -8,6 +8,12 @@ class GraphicsEngine;
 class RenderContext;
 class RootSignature;
 
+namespace Skyline
+{
+class RenderGraph;
+struct RenderFrameResources;
+}
+
 //初始化渲染階段時所需的共用資源
 struct RenderPassInitContext
 {
@@ -75,5 +81,11 @@ class RenderPass
     virtual void execute(const PassFrameContext& context)
     {
         throw std::logic_error("RenderPass: This compatibility pass does not implement neutral commands.");
+    }
+
+    //向本影格的 Render Graph 登記此階段的 Pass；類別本身負責持有 Pipeline 等跨影格資源
+    virtual void addPasses(Skyline::RenderGraph& graph, const Skyline::RenderFrameResources& frame)
+    {
+        throw std::logic_error("RenderPass: This pass does not implement render-graph registration.");
     }
 };

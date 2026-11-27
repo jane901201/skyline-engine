@@ -12,8 +12,8 @@ cbuffer PbrConstants : register(b0)
     // 相機在 World Space 中的位置
     float3 cameraPosition;
 
-    // 用來符合 Constant Buffer 記憶體對齊需求的填充值
-    float padding0;
+    // 非 0 時輸出線性 HDR 顏色，交由 ToneMapPass 處理；0 時維持原本在 Shader 內做 Reinhard 與 Gamma
+    float outputLinearHdr;
 
     // 材質的基礎顏色
     float3 baseColor;
@@ -80,6 +80,50 @@ VSOutput VSMain(VSInput input)
     return output;
 }
 
+// 蒙皮矩陣調色盤的一個元素（與 C++ 的 Matrix 一致：row-vector，直接上傳不轉置）
+struct SkinMatrix
+{
+    row_major float4x4 value;
+};
+
+// 蒙皮矩陣調色盤，只有 VSSkinnedMain 使用（VSMain 不會用到，所以靜態網格的 Pipeline 不需要綁定 t0）
+StructuredBuffer<SkinMatrix> skinMatrices : register(t0);
+
+struct VSSkinnedInput
+{
+    float3 position : POSITION;
+    float3 normal : NORMAL;
+    float2 uv : TEXCOORD;
+
+    // 調色盤索引；以 float 存放（RHI 只有浮點頂點格式），2^24 以內的整數可精確表示
+    float4 bones : BLENDINDICES;
+
+    // 4 根骨頭的權重，總和為 1
+    float4 weights : BLENDWEIGHT;
+};
+
+// 蒙皮網格的 Vertex Shader：先以 4 根骨頭的加權矩陣把頂點從綁定姿勢移到目前姿勢，其餘與 VSMain 相同
+VSOutput VSSkinnedMain(VSSkinnedInput input)
+{
+    const uint4 bones = (uint4) (input.bones + 0.5f);
+
+    // 線性混合蒙皮（Linear Blend Skinning）：權重加總的矩陣
+    const row_major float4x4 skin = skinMatrices[bones.x].value * input.weights.x +
+                                    skinMatrices[bones.y].value * input.weights.y +
+                                    skinMatrices[bones.z].value * input.weights.z +
+                                    skinMatrices[bones.w].value * input.weights.w;
+
+    // 蒙皮後的位置與法線仍在網格節點的 Local Space
+    const float4 skinnedPosition = mul(float4(input.position, 1.0f), skin);
+    const float3 skinnedNormal = mul(input.normal, (float3x3) skin);
+
+    VSOutput output;
+    output.position = mul(skinnedPosition, worldViewProjection);
+    output.worldPosition = mul(skinnedPosition, world).xyz;
+    output.worldNormal = normalize(mul(skinnedNormal, (float3x3) world));
+    return output;
+}
+
 // 計算 GGX Normal Distribution Function
 float DistributionGGX(float3 normal, float3 halfVector, float alpha)
 {
@@ -115,14 +159,12 @@ float3 FresnelSchlick(float cosine, float3 reflectance)
 
 
 
-// Pixel Shader 主函式
-float4 PSMain(VSOutput input) : SV_TARGET
+// 前向與延遲路徑共用同一份線性光照公式。
+float3 EvaluateLighting(float3 worldPosition, float3 normal, float3 cameraPosition, float3 baseColor,
+                        float metallic, float roughness, float3 sunDirection, float3 sunColor, float sunIntensity)
 {
-    // 正規化插值後的 World Space 法線
-    const float3 normal = normalize(input.worldNormal);
-
     // 計算表面指向相機的 View Direction
-    const float3 viewDirection = normalize(cameraPosition - input.worldPosition);
+    const float3 viewDirection = normalize(cameraPosition - worldPosition);
 
     // 正規化光源方向
     const float3 lightDirection = normalize(sunDirection);
@@ -169,11 +211,90 @@ float4 PSMain(VSOutput input) : SV_TARGET
     const float3 ambient = baseColor * (0.025f * (1.0f - metallic));
 
     // 合併直接光照與環境光得到 HDR 顏色
-    const float3 mappedColor = directLighting + ambient;
+    return directLighting + ambient;
+}
+
+float4 PSMain(VSOutput input) : SV_TARGET
+{
+    const float3 mappedColor = EvaluateLighting(input.worldPosition, normalize(input.worldNormal), cameraPosition,
+        baseColor, metallic, roughness, sunDirection, sunColor, sunIntensity);
+    // 透過 Render Graph 繪製時，色調映射與 Gamma 校正集中在 ToneMapPass
+    if (outputLinearHdr != 0.0f)
+        return float4(mappedColor, 1.0f);
 
     // 使用 Reinhard Tone Mapping 將 HDR 顏色映射到較低動態範圍
     const float3 toneMapped = mappedColor / (mappedColor + 1.0f);
 
     // 執行 Gamma Correction 後輸出不透明顏色
     return float4(pow(toneMapped, 1.0f / 2.2f), 1.0f);
+}
+
+struct GBufferOutput
+{
+    float4 baseColorMetallic : SV_Target0;
+    float4 normalRoughness : SV_Target1;
+};
+
+GBufferOutput PSGBuffer(VSOutput input)
+{
+    GBufferOutput result;
+    result.baseColorMetallic = float4(baseColor, metallic);
+    // 將世界法線從 [-1, 1] 映射至 UNORM 的 [0, 1]。
+    result.normalRoughness = float4(normalize(input.worldNormal) * 0.5f + 0.5f, roughness);
+    return result;
+}
+
+#include "sun_disk.hlsli"
+
+cbuffer DeferredConstants : register(b1)
+{
+    row_major float4x4 inverseViewProjection;
+    float3 deferredCameraPosition;
+    float deferredLightIntensity;
+    float3 deferredLightDirection;
+    float inverseWidth;
+    float3 deferredLightColor;
+    float inverseHeight;
+    float3 deferredSunDirection;
+    float deferredSunRadius;
+    float3 deferredSunColor;
+    float deferredSunIntensity;
+    float3 deferredEnvironmentUp;
+    uint deferredSunEnabled;
+};
+
+Texture2D<float4> baseColorMetallicTexture : register(t1);
+Texture2D<float4> normalRoughnessTexture : register(t2);
+Texture2D<float> deferredDepth : register(t3);
+
+float4 VSDeferred(uint id : SV_VertexID) : SV_POSITION
+{
+    const float2 uv = float2((id << 1) & 2, id & 2);
+    return float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+
+float4 PSDeferred(float4 position : SV_POSITION) : SV_TARGET
+{
+    const int3 pixel = int3(int2(position.xy), 0);
+    const float depth = deferredDepth.Load(pixel);
+    const float2 ndc = position.xy * float2(2.0f * inverseWidth, -2.0f * inverseHeight) + float2(-1, 1);
+    if (depth >= 1.0f)
+    {
+        if (deferredSunEnabled == 0)
+            discard;
+
+        const float4 farWorld = mul(float4(ndc, 1.0f, 1.0f), inverseViewProjection);
+        const float3 ray = normalize(farWorld.xyz / farWorld.w - deferredCameraPosition);
+        const float3 sunDirection = normalize(deferredSunDirection);
+        const float4 sun = EvaluateSunDisk(dot(ray, sunDirection), dot(sunDirection, deferredEnvironmentUp),
+            deferredSunRadius, deferredSunColor, deferredSunIntensity);
+        return float4(sun.rgb * sun.a, sun.a);
+    }
+
+    const float4 baseMetal = baseColorMetallicTexture.Load(pixel);
+    const float4 normalRough = normalRoughnessTexture.Load(pixel);
+    const float3 normal = normalize(normalRough.xyz * 2.0f - 1.0f);
+    const float4 world = mul(float4(ndc, depth, 1), inverseViewProjection);
+    return float4(EvaluateLighting(world.xyz / world.w, normal, deferredCameraPosition, baseMetal.rgb,
+        baseMetal.a, normalRough.a, deferredLightDirection, deferredLightColor, deferredLightIntensity), 1);
 }

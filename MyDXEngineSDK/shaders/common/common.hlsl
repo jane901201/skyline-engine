@@ -12,6 +12,22 @@ cbuffer CameraConstants : register(b0)
     row_major float4x4 inverseProjection;
     float3 cameraPosition;
     float cameraPadding;
+
+    // 天空漸層的地平線顏色與高度曲線指數
+    float3 skyHorizonColor;
+    float skyGradientExponent;
+
+    // 天空漸層的天頂顏色與地平線光暈強度
+    float3 skyZenithColor;
+    float sunGlowIntensity;
+
+    // 地平線光暈的顏色與方位集中程度
+    float3 sunGlowColor;
+    float sunGlowSharpness;
+
+    // 太陽方向與光暈隨仰角衰減的速度
+    float3 sunDirection;
+    float sunGlowHeightFalloff;
 };
 
 // 根據頂點編號建立覆蓋整個畫面的三角形
@@ -27,7 +43,8 @@ FullscreenVertexOutput VSMain(uint vertexId : SV_VertexID)
     const float2 position = positions[vertexId];
 
     FullscreenVertexOutput output;
-    output.position = float4(position, 0.0f, 1.0f);
+    // 放在遠平面（z = 1），搭配 LessEqual 深度測試只覆蓋沒有不透明物體的像素
+    output.position = float4(position, 1.0f, 1.0f);
     output.uv = position * float2(0.5f, -0.5f) + 0.5f;
     return output;
 }
@@ -49,12 +66,27 @@ float3 getWorldViewDirection(float2 uv)
 float4 PSMain(FullscreenVertexOutput input) : SV_Target
 {
     const float3 viewDirection = getWorldViewDirection(input.uv);
-    const float3 horizonColor = float3(0.79f, 0.68f, 0.84f);
-    const float3 zenithColor = float3(0.27f, 0.37f, 0.66f);
 
     // 此引擎的世界座標使用 Z 軸作為上方向
-    const float height = sqrt(saturate(viewDirection.z));
-    const float3 color = lerp(horizonColor, zenithColor, height);
+    const float height = pow(saturate(viewDirection.z), skyGradientExponent);
+    float3 color = lerp(skyHorizonColor, skyZenithColor, height);
+
+    // 計算視線與太陽在水平面上的方位接近程度
+    const float2 sunAzimuth = sunDirection.xy / max(length(sunDirection.xy), 0.0001f);
+    const float azimuthAlignment =
+        saturate(dot(viewDirection.xy, sunAzimuth) / max(length(viewDirection.xy), 0.0001f));
+
+    // 光暈只出現在太陽方位附近的地平線，並隨仰角快速衰減
+    const float elevation = abs(viewDirection.z);
+    const float glowCore = pow(azimuthAlignment, sunGlowSharpness) * exp(-elevation * sunGlowHeightFalloff);
+
+    // 較寬較高的外暈讓光暈向周圍天空漸層過渡
+    const float glowHalo = pow(azimuthAlignment, sunGlowSharpness * 0.25f) *
+        exp(-elevation * sunGlowHeightFalloff * 0.35f) * 0.3f;
+
+    // 以指數曲線取代截斷，核心保留光暈顏色，外圍與天空混成粉紫色
+    const float glow = 1.0f - exp(-(glowCore + glowHalo) * sunGlowIntensity);
+    color = lerp(color, sunGlowColor, glow);
 
     return float4(color, 1.0f);
 }

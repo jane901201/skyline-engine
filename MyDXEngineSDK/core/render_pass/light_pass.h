@@ -8,8 +8,9 @@
 #include "shader.h"
 #include "math/vector.h"
 #include "rhi_pass_resources.h"
+#include "render_view.h"
 
-class LightPass final : public RenderPass
+class SKYLINE_API LightPass final : public RenderPass
 {
   public:
     explicit LightPass(const CloudSettings& settings);
@@ -21,7 +22,9 @@ class LightPass final : public RenderPass
     void init(const PassInitContext& context) override;
     [[deprecated("Replaced by neutral commands. Use execute(PassFrameContext).")]]
     void execute(const RenderFrameContext& context) override;
+    [[deprecated("Replaced by render-graph registration. Use addPasses(RenderGraph&, const RenderFrameResources&).")]]
     void execute(const PassFrameContext& context) override;
+    void addPasses(Skyline::RenderGraph& graph, const Skyline::RenderFrameResources& frame) override;
     void setSettings(const CloudSettings& settings);
 
   private:
@@ -37,7 +40,9 @@ class LightPass final : public RenderPass
 
     static_assert(sizeof(SunConstants) == 160, "SunConstants must match the HLSL constant-buffer layout.");
 
+    [[deprecated("Camera now comes from the shared RenderView. Use updateViewConstants(const EnvironmentView&).")]]
     void updateCameraConstants(UINT width, UINT height);
+    void updateViewConstants(const Skyline::EnvironmentView& view);
     [[deprecated("Legacy resource path retained after RHI migration. Use execute() with RHI initialization.")]]
     void executeLegacy(const RenderFrameContext& context);
     bool m_useRhiResources = false;
@@ -52,4 +57,6 @@ class LightPass final : public RenderPass
     ConstantBuffer m_constantBuffer;
 
     SunConstants m_constants{};
+    Vector3 m_cameraPosition;
+    Vector3 m_cameraTarget;
 };
