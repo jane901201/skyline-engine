@@ -9,6 +9,9 @@
 namespace Skyline::RHI
 {
 class CommandContext;
+// 明確指定硬體或軟體光柵化裝置；軟體模式不會退回硬體裝置。
+enum class AdapterPreference { Hardware, Software };
+
 struct DeviceCapabilities
 {
     std::uint32_t maxColorAttachments = 0;

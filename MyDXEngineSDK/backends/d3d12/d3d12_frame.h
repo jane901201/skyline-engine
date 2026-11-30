@@ -21,6 +21,7 @@ public:
     FrameBackend& operator=(FrameBackend&&) = delete;
 
     bool init(HWND hwnd, UINT frameBufferWidth, UINT frameBufferHeight);
+    bool init(HWND hwnd, UINT frameBufferWidth, UINT frameBufferHeight, RHI::AdapterPreference adapter);
 
 
     [[nodiscard]]

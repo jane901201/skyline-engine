@@ -66,7 +66,7 @@ jobs:
           & "$env:VCPKG_ROOT/bootstrap-vcpkg.bat" -disableMetrics
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Configure, build, and test
+      - name: Configure and build
         env:
           CMAKE_PRESET: ${{ matrix.preset }}
         run: |
@@ -86,9 +86,22 @@ jobs:
             Tee-Object -FilePath "$env:BUILD_DIR/build.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          # 繪圖測試尚未提供 WARP 備援，因此僅在具備適當 GPU 的環境執行。
+      - name: Run CPU tests
+        run: |
           ctest --test-dir $env:BUILD_DIR --output-on-failure --no-tests=error -LE gpu --timeout 120 --output-junit test_results.xml 2>&1 |
             Tee-Object -FilePath "$env:BUILD_DIR/test.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Prepare pinned WARP runtime
+        run: ./.github/scripts/prepare_warp.ps1 -OutputDirectory "$env:BUILD_DIR/bin"
+
+      - name: Run rendering tests with WARP
+        env:
+          SKYLINE_TEST_ADAPTER: warp
+        run: |
+          # 明確選用 WARP 並驗證實際 Adapter；不跳過繪圖測試，也不退回硬體。
+          ctest --test-dir $env:BUILD_DIR --output-on-failure --no-tests=error -L gpu -j 1 --timeout 120 --output-junit warp_test_results.xml 2>&1 |
+            Tee-Object -FilePath "$env:BUILD_DIR/warp_test.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload diagnostics
@@ -99,6 +112,7 @@ jobs:
           path: |
             ${{ env.BUILD_DIR }}/*.log
             ${{ env.BUILD_DIR }}/test_results.xml
+            ${{ env.BUILD_DIR }}/warp_test_results.xml
             ${{ env.BUILD_DIR }}/Testing/Temporary/
             ${{ env.BUILD_DIR }}/CMakeFiles/CMakeConfigureLog.yaml
             vcpkg/buildtrees/**/*.log

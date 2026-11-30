@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include "gpu_test_utils.h"
 
 #include "graphics_engine.h"
 #include "render_pass/renderer.h"
@@ -27,7 +28,8 @@ TEST_CASE("RHI pipeline adapters render the sky cloud path across resize", "[gpu
     GraphicsEngine engine;
     REQUIRE_THROWS_AS(engine.getRhiDevice(), std::logic_error);
     REQUIRE_THROWS_AS(engine.getBackBufferLayout(), std::logic_error);
-    REQUIRE(engine.init(window.get(), 64, 64));
+    REQUIRE(engine.init(window.get(), 64, 64, RenderTest::adapterPreference()));
+    RenderTest::checkAdapter(*engine.getD3DDevice());
     const auto initialLayout = engine.getBackBufferLayout();
     REQUIRE(initialLayout.colorCount == 1);
     REQUIRE(initialLayout.colorFormats[0] == Skyline::RHI::Format::Rgba8Unorm);

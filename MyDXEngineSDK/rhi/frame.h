@@ -9,6 +9,7 @@ struct FrameDesc
 {
     void* nativeWindow = nullptr;
     std::uint32_t width = 0, height = 0;
+    AdapterPreference adapter = AdapterPreference::Hardware;
 };
 class SKYLINE_API Frame
 {

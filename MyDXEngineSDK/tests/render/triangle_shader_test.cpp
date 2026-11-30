@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include "gpu_test_utils.h"
 
 #include <Windows.h>
 #include <d3dcompiler.h>
@@ -164,8 +165,7 @@ namespace
     RenderedPixels renderTriangle(bool alphaBlend = false, bool replaceAlpha = false)
     {
         ComPtr<ID3D12Device> device;
-        checkHr(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)),
-                "Triangle shader test: Failed to create D3D12 device.");
+        device = RenderTest::createNativeDevice(D3D_FEATURE_LEVEL_11_0);
 
         D3D12_COMMAND_QUEUE_DESC queueDescription{};
         queueDescription.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;

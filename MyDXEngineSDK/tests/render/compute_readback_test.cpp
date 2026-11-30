@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include "gpu_test_utils.h"
 #include "backends/d3d12/d3d12_device.h"
 #include "backends/d3d12/d3d12_interop.h"
 #include "rhi/command_context.h"
@@ -19,7 +20,7 @@ TEST_CASE("RHI compute dispatch writes every element across partial thread group
     REQUIRE(SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))));
     debug->EnableDebugLayer();
     ComPtr<ID3D12Device> native;
-    REQUIRE(SUCCEEDED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&native))));
+    native = RenderTest::createNativeDevice();
     ComPtr<ID3D12InfoQueue> messages;
     REQUIRE(SUCCEEDED(native.As(&messages)));
     auto device = D3D12::createDevice(*native.Get());

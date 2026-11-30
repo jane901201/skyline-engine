@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include "gpu_test_utils.h"
 #include "backends/d3d12/d3d12_device.h"
 #include "rhi/command_context.h"
 #include "mesh.h"
@@ -23,7 +24,7 @@ struct Fixture
         Microsoft::WRL::ComPtr<ID3D12Debug> debug;
         REQUIRE(SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))));
         debug->EnableDebugLayer();
-        REQUIRE(SUCCEEDED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&native))));
+        native = RenderTest::createNativeDevice();
         REQUIRE(SUCCEEDED(native.As(&messages)));
         device = Skyline::D3D12::createDevice(*native.Get());
     }
@@ -221,13 +222,20 @@ TEST_CASE("RHI migrated example shaders match their graphics and compute layouts
 TEST_CASE("RHI frame lifecycle validates recording resize minimize restore and teardown", "[gpu][rhi]")
 {
     using namespace Skyline::RHI;
+    // 最佳化組態也必須啟用 Debug Layer，才能驗證影格的原生錯誤訊息。
+    Microsoft::WRL::ComPtr<ID3D12Debug> debug;
+    REQUIRE(SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))));
+    debug->EnableDebugLayer();
     std::unique_ptr<std::remove_pointer_t<HWND>, decltype(&DestroyWindow)> window(
         CreateWindowExW(0, L"STATIC", L"RHI frame test", WS_OVERLAPPEDWINDOW,
             0, 0, 64, 64, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr), &DestroyWindow);
     REQUIRE(window != nullptr);
     REQUIRE_THROWS_AS(Skyline::D3D12::createFrame({nullptr, 64, 64}), std::invalid_argument);
     REQUIRE_THROWS_AS(Skyline::D3D12::createFrame({window.get(), 0, 64}), std::invalid_argument);
-    auto frame = Skyline::D3D12::createFrame({window.get(), 64, 64});
+    REQUIRE_THROWS_AS(Skyline::D3D12::createFrame({window.get(), 64, 64,
+        static_cast<AdapterPreference>(99)}), std::invalid_argument);
+    auto frame = Skyline::D3D12::createFrame({window.get(), 64, 64, RenderTest::adapterPreference()});
+    RenderTest::checkAdapter(*Skyline::D3D12::nativeFrameDevice(*frame));
     Microsoft::WRL::ComPtr<ID3D12InfoQueue> messages;
     REQUIRE(SUCCEEDED(Skyline::D3D12::nativeFrameDevice(*frame)->QueryInterface(IID_PPV_ARGS(&messages))));
     REQUIRE(&frame->commands().device() == &frame->device());

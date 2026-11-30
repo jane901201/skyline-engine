@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include "gpu_test_utils.h"
 #include "backends/d3d12/d3d12_device.h"
 #include "backends/d3d12/d3d12_interop.h"
 #include <wrl/client.h>
@@ -11,7 +12,7 @@ namespace
 std::unique_ptr<Skyline::RHI::Device> createDevice()
 {
     Microsoft::WRL::ComPtr<ID3D12Device> native;
-    REQUIRE(SUCCEEDED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&native))));
+    native = RenderTest::createNativeDevice();
     return Skyline::D3D12::createDevice(*native.Get());
 }
 }

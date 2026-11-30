@@ -7,6 +7,7 @@
 #include "d3d12_command_context.h"
 
 #include <stdexcept>
+#include <dxgi1_6.h>
 
 namespace Skyline::D3D12
 {
@@ -134,5 +135,27 @@ private:
 std::unique_ptr<RHI::Device> createDevice(ID3D12Device& device)
 {
     return std::make_unique<Device>(device);
+}
+
+Microsoft::WRL::ComPtr<ID3D12Device> createNativeDevice(RHI::AdapterPreference preference, D3D_FEATURE_LEVEL featureLevel)
+{
+    Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+    if (preference == RHI::AdapterPreference::Software)
+    {
+        Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
+        if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) ||
+            FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter))))
+            throw std::runtime_error("D3D12: Failed to enumerate the WARP adapter.");
+    }
+    else if (preference != RHI::AdapterPreference::Hardware)
+        throw std::invalid_argument("D3D12: Invalid adapter preference.");
+
+    Microsoft::WRL::ComPtr<ID3D12Device> device;
+    const HRESULT result = D3D12CreateDevice(adapter.Get(), featureLevel, IID_PPV_ARGS(&device));
+    if (FAILED(result))
+        throw std::runtime_error(std::string(preference == RHI::AdapterPreference::Software ?
+            "D3D12: Failed to create the WARP device. HRESULT=" : "D3D12: Failed to create the hardware device. HRESULT=") +
+            std::to_string(result));
+    return device;
 }
 }

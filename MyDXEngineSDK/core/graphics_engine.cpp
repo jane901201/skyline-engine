@@ -11,9 +11,13 @@ GraphicsEngine::~GraphicsEngine() noexcept
 }
 bool GraphicsEngine::init(HWND window, UINT width, UINT height)
 {
+    return init(window, width, height, Skyline::RHI::AdapterPreference::Hardware);
+}
+bool GraphicsEngine::init(HWND window, UINT width, UINT height, Skyline::RHI::AdapterPreference adapter)
+{
     if (m_backend) throw std::logic_error("GraphicsEngine: Already initialized.");
     auto backend = std::make_unique<Skyline::D3D12::FrameBackend>();
-    backend->init(window, width, height);
+    backend->init(window, width, height, adapter);
     m_backend = std::move(backend);
     g_graphicsEngine = this;
     return true;

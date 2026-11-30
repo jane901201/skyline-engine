@@ -94,9 +94,16 @@ void FrameBackend::waitDraw()
 
 bool FrameBackend::init(HWND hwnd, UINT frameBufferWidth, UINT frameBufferHeight)
 {
+    return init(hwnd, frameBufferWidth, frameBufferHeight, RHI::AdapterPreference::Hardware);
+}
+
+bool FrameBackend::init(HWND hwnd, UINT frameBufferWidth, UINT frameBufferHeight, RHI::AdapterPreference adapter)
+{
     if (m_rhiDevice) throw std::logic_error("Frame: Already initialized.");
     if (hwnd == nullptr || frameBufferWidth == 0 || frameBufferHeight == 0)
         throw std::invalid_argument("GraphicsEngine: A valid window and framebuffer size are required.");
+    if (adapter != RHI::AdapterPreference::Hardware && adapter != RHI::AdapterPreference::Software)
+        throw std::invalid_argument("GraphicsEngine: Invalid adapter preference.");
 
 #ifdef _DEBUG
     ComPtr<ID3D12Debug> debugController;
@@ -112,7 +119,13 @@ bool FrameBackend::init(HWND hwnd, UINT frameBufferWidth, UINT frameBufferHeight
 
     if (dxgiFactory == nullptr)
         throw std::runtime_error("GraphicsEngine: Failed to create the DXGI factory.");
-    if (!createD3DDevice(dxgiFactory.Get()))
+    if (adapter == RHI::AdapterPreference::Software)
+    {
+        const auto softwareDevice = createNativeDevice(adapter);
+        if (FAILED(softwareDevice.As(&m_d3dDevice)))
+            throw std::runtime_error("GraphicsEngine: WARP does not provide the required D3D12 device interface.");
+    }
+    else if (!createD3DDevice(dxgiFactory.Get()))
         throw std::runtime_error("GraphicsEngine: Failed to create a Direct3D 12 device.");
     if (!createCommandQueue())
         throw std::runtime_error("GraphicsEngine: Failed to create the command queue.");
@@ -475,7 +488,7 @@ void FrameBackend::endRender()
 std::unique_ptr<RHI::Frame> createFrame(const RHI::FrameDesc& desc)
 {
     auto frame = std::make_unique<FrameBackend>();
-    frame->init(static_cast<HWND>(desc.nativeWindow), desc.width, desc.height);
+    frame->init(static_cast<HWND>(desc.nativeWindow), desc.width, desc.height, desc.adapter);
     return frame;
 }
 ID3D12Device* nativeFrameDevice(const RHI::Frame& frame)

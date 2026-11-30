@@ -27,6 +27,8 @@ public:
     GraphicsEngine& operator=(GraphicsEngine&&) = delete;
 
     bool init(HWND hwnd, UINT frameBufferWidth, UINT frameBufferHeight);
+    // 測試與無硬體 GPU 的環境可明確選擇軟體裝置。
+    bool init(HWND hwnd, UINT frameBufferWidth, UINT frameBufferHeight, Skyline::RHI::AdapterPreference adapter);
     void resize(UINT frameBufferWidth, UINT frameBufferHeight);
 
     [[nodiscard]]
