@@ -27,3 +27,7 @@ out/
 
 # Blender 自動備份檔案
 *.blend[0-9]*
+
+# 專案介紹簡報與面試準備資料
+/skyline-docs/presentation_samples/
+/skyline-docs/interview_presentation_plan.md
