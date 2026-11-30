@@ -5,6 +5,7 @@ add_executable(SkylineSceneTests
         fly_camera_test.cpp
         euler_test.cpp
         model_importer_test.cpp
+        render_view_test.cpp
 )
 target_compile_features(SkylineSceneTests PRIVATE cxx_std_20)
 target_link_libraries(SkylineSceneTests PRIVATE Catch2::Catch2WithMain MyDXEngineSDK::MyDXEngineSDK)

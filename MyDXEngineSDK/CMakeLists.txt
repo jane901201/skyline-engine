@@ -79,6 +79,9 @@ add_library(MyDXEngineSDK SHARED
         scene/transform.h
         scene/camera.h
         scene/scene.h
+        scene/object.h
+        scene/node.h
+        scene/decal.h
         scene/fly_camera.h
         core/primitive_mesh.h
         core/primitive_mesh.cpp

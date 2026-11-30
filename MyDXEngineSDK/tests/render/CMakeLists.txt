@@ -1,6 +1,6 @@
 find_package(directx12-agility CONFIG REQUIRED)
 
-add_executable(SkylineShaderTests triangle_shader_test.cpp pipeline_integration_test.cpp device_factory_test.cpp compute_readback_test.cpp resource_factory_test.cpp command_context_test.cpp gpu_test_runtime.cpp)
+add_executable(SkylineShaderTests triangle_shader_test.cpp pipeline_integration_test.cpp device_factory_test.cpp compute_readback_test.cpp resource_factory_test.cpp command_context_test.cpp render_graph_test.cpp gpu_test_runtime.cpp)
 
 target_compile_features(SkylineShaderTests PRIVATE cxx_std_20)
 target_link_libraries(SkylineShaderTests PRIVATE
@@ -12,6 +12,7 @@ target_compile_definitions(SkylineShaderTests PRIVATE
     "RHI_TEST_SHADER_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/pipeline_test.hlsl\""
     "RHI_COMPUTE_SHADER_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/compute_readback.hlsl\""
     "RHI_TEXTURE_SHADER_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/texture_test.hlsl\""
+    "RENDER_GRAPH_TEST_SHADER_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/render_graph_test.hlsl\""
     "RHI_MESH_PATH=\"${CMAKE_CURRENT_SOURCE_DIR}/mesh_test.ply\""
     "RHI_EXAMPLE_SHADER_DIR=\"${CMAKE_SOURCE_DIR}/iTHelpContest30/assets/shaders/\""
 )
