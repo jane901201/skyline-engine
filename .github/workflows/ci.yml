@@ -57,7 +57,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: windows-2022-x64-${{ matrix.preset }}-vcpkg-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+          key: windows-2022-x64-${{ matrix.preset }}-vcpkg-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'vcpkg_ports/**') }}
           restore-keys: |
             windows-2022-x64-${{ matrix.preset }}-vcpkg-${{ steps.vcpkg.outputs.revision }}-
 
